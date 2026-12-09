@@ -475,7 +475,7 @@ function openForm(c) {
     <div class="sech" style="margin-top:14px">[회원 정보]</div>
     <div class="grid">
       <div><label>회원명 *</label><input name="name" value="${esc(e.name)}" required></div>
-      <div><label>전화번호 *</label><input name="phone" inputmode="tel" value="${esc(e.phone)}" required></div>
+      <div><label>전화번호 <span id="phReq">*</span></label><input name="phone" inputmode="tel" value="${esc(e.phone)}" required></div>
       <div><label>DB 출처</label><select name="dbSource">${dbOptions(e.dbSource)}</select></div>
       <div><label>상태</label><select name="status">${opt(OPTIONS.status, e.status)}</select></div>
       <div id="permBox"><label>퍼미션 이름 (DB 출처가 퍼미션일 때)</label><select name="x_permName">${opt(OPTIONS.permNames || [], e.permName)}</select></div>
@@ -561,7 +561,9 @@ function openForm(c) {
   };
   f.dbSource.onchange = syncPerm; syncPerm();
   const kinds = [f.kindYd, f.kindJg, f.kindMb];      // 용돈 / 잔금 / 계약 미보고는 하나만
-  kinds.forEach(b => { b.onchange = () => { if (b.checked) kinds.forEach(o => { if (o !== b) o.checked = false; }); }; });
+  const syncPhone = () => { f.phone.required = !f.kindMb.checked; const m = $("#phReq"); if (m) m.textContent = f.kindMb.checked ? "(계약 미보고는 공란 가능)" : "*"; };
+  kinds.forEach(b => { b.onchange = () => { if (b.checked) kinds.forEach(o => { if (o !== b) o.checked = false; }); syncPhone(); }; });
+  syncPhone();
   $("#ccancel").onclick = closeModal;
   if (c) $("#cdel").onclick = async () => {
     if (!confirm(`'${c.name}' 회원을 삭제할까요? 되돌릴 수 없습니다.`)) return;
