@@ -60,7 +60,9 @@ const selected = new Set();    // 관리자 목록에서 체크한 회원 id
 const PEND = "pending:";       // 아직 계정이 없는 담당자의 ownerUid 접두어
 const pendId = n => n.replace(/[\/\s]+/g, "_");
 // 실시간·구디비 구분 없이 같은 DB 출처 목록을 쓴다. (예전 설정 문서의 두 목록은 합쳐서 읽는다)
-const unifySrc = (a, b) => { const u = [...new Set([...(a || []), ...(b || [])])]; return { realtime: [...u], old: [...u] }; };
+const SRC_CANON = { "급등포착훈련소": "급등", "급등포착": "급등", "개인db": "개인DB", "차프로(블)": "기타" };   // 같은 DB로 취급할 이름
+const canonSrc = n => SRC_CANON[String(n ?? "").trim()] ?? String(n ?? "").trim();
+const unifySrc = (a, b) => { const u = [...new Set([...(a || []), ...(b || [])].map(canonSrc).filter(Boolean))]; return { realtime: [...u], old: [...u] }; };
 let settings = unifySrc(DEFAULT_DB.realtime, DEFAULT_DB.old);
 
 const isMgr = () => me?.role === "sales" && me.tier === "M";                 // M 등급 영업사원
@@ -109,7 +111,8 @@ const EXTRA = [
   ["salesCall", "영업콜", "text", ["영업콜"]],
   ["proxySign", "대리서명 여부", "text", ["대리서명여부"]],
   ["prepay", "선지급", "money", ["선지급"]],
-  ["permName", "퍼미션 이름", "text", ["퍼미션이름"]]
+  ["permName", "퍼미션 이름", "text", ["퍼미션이름"]],
+  ["srcDetail", "기타 DB 이름", "text", ["기타db이름"]]
 ];
 // 금액 칸: 숫자로 읽히면 숫자, '-' 같은 문구면 그대로 둔다.
 const moneyVal = v => { const t = String(v ?? "").replace(/,/g, "").trim(); return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t; };
@@ -118,12 +121,17 @@ const extraOf = r => ({ ...Object.fromEntries(EXTRA.map(([k]) => [k, r[k] ?? ""]
 const kindClass = k => k === "용돈" ? "k-yd" : k === "잔금" ? "k-jg" : "";
 const joinNote = (a, b) => a ? `${a} / ${b}` : b;
 // 상태가 실시간이고 DB 출처가 퍼미션이면 비고에 'DB출처 : 퍼미션(이름)'을 넣는다. (비고에 이미 DB출처 문구가 있으면 그대로 둔다)
-const PERM_RE = /(?:\s*\/\s*)?DB출처 : 퍼미션\([^)]*\)/g;
-function applyPermNote(note, status, src, name, redo) {
+// DB 출처가 퍼미션 / 기타이면 비고에 출처를 풀어서 적는다.
+//   실시간 + 퍼미션 → 'DB출처 : 퍼미션(이름)'      기타 + 이름 → 'DB출처 : 차트픽 구디비' (이름 + 상태)
+const autoDbLine = d => d.src === "퍼미션" && d.status === "실시간" && d.perm ? `DB출처 : 퍼미션(${d.perm})`
+  : d.src === "기타" && d.detail ? `DB출처 : ${d.detail}${d.status ? " " + d.status : ""}` : "";
+// nw: 지금 값, prev: 수정 전 값(있으면 앞서 자동으로 넣은 문구를 지우고 새로 만든다). 비고에 이미 'DB출처 :' 문구가 있으면 그대로 둔다.
+function applyDbNote(note, nw, prev) {
   let n = String(note || "").trim();
-  if (redo) n = n.replace(PERM_RE, "").trim();            // 폼에서 이름을 바꾸면 앞서 자동으로 넣은 문구를 새로 만든다
-  if (status === "실시간" && src === "퍼미션" && name && !/DB\s*출처\s*:/.test(n)) n = joinNote(n, `DB출처 : 퍼미션(${name})`);
-  return n;
+  const old = prev ? autoDbLine(prev) : "";
+  if (old) n = n.split(old).join("").replace(/\s*\/\s*(?:\/\s*)+/g, " / ").replace(/^\s*\/\s*|\s*\/\s*$/g, "").trim();
+  const line = autoDbLine(nw);
+  return line && !/DB\s*출처\s*:/.test(n) ? joinNote(n, line) : n;
 }
 const extraRows = (c, row) => (c.kind ? row("구분", c.kind) : "") + EXTRA.map(([k, l, t]) => c[k] === undefined || c[k] === "" ? "" : row(l, extraShow(t, c[k]))).join("");
 
@@ -165,6 +173,7 @@ function parsePeriodText(t) {
 /* ---------- DB 출처 (실시간 / 구디비) ---------- */
 const allSources = () => [...settings.realtime];
 function dbOptions(sel) {
+  sel = canonSrc(sel);
   const list = allSources(); if (sel && !list.includes(sel)) list.push(sel);
   return `<option value=""></option>` + list.map(s => `<option value="${esc(s)}" ${s === sel ? "selected" : ""}>${esc(s)}${settings.realtime.includes(s) ? "" : " (미등록)"}</option>`).join("");
 }
@@ -329,7 +338,7 @@ function renderList() {
         <tbody>${rows.map((c, i) => `<tr class="click ${kindClass(c.kind)} ${isRefund(c) ? "refund" : ""}" data-id="${c.id}">
           ${adm ? `<td class="sel"><input type="checkbox" data-sel="${c.id}" data-idx="${i}" style="width:auto" ${selected.has(c.id) ? "checked" : ""}></td><td class="c">${c.issueOpen === true ? `<span class="warnico" title="${esc(c.issue)}">⚠</span>` : ""}</td>` : ""}
           <td>${esc(c.date)}</td>${showOwner ? `<td>${esc(nameOf(c.ownerUid))}</td>` : ""}${adm ? `<td>${c.transferLoginId ? `<span class="tag warn">→ ${esc(c.transferName)} (${esc(c.transferLoginId)})</span>` : ""}</td>` : ""}
-          <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(c.dbSource)}</td><td>${esc(c.status)}</td><td>${esc(c.contractType)}${c.kind ? ` <span class="tag ${c.kind === "용돈" ? "yd" : "jg"}">${esc(c.kind)}</span>` : ""}</td><td>${esc(c.grade)}</td>
+          <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(canonSrc(c.dbSource))}</td><td>${esc(c.status)}</td><td>${esc(c.contractType)}${c.kind ? ` <span class="tag ${c.kind === "용돈" ? "yd" : "jg"}">${esc(c.kind)}</span>` : ""}</td><td>${esc(c.grade)}</td>
           <td class="n">${won(amt(c))}</td><td>${isRefund(c) ? `<span class="tag off">환불</span>${c.refund ? ` <span class="muted">${won(refAmt(c))}${c.refundDate ? " · " + esc(c.refundDate) : ""}</span>` : ""}` : ""}</td><td>${esc(c.period)}</td>
           ${(() => { const t = [c.upsellNote, c.note].filter(Boolean).join(" / "); return `<td title="${esc(t)}">${esc(t.slice(0, 40))}${t.length > 40 ? "…" : ""}</td>`; })()}</tr>`).join("") || `<tr><td colspan="16" class="muted" style="padding:24px;text-align:center">데이터가 없습니다.</td></tr>`}</tbody>
       </table></div>
@@ -415,7 +424,7 @@ function showOriginals(list, refund) {
         <button class="vnav" id="vprev" title="이전 계약" ${i === 0 ? "disabled" : ""}>&lt;</button>
         <dl class="vcard">
           ${row("입금 날짜", x.date)}${isAdmin() ? row("담당자", nameOf(x.ownerUid)) : ""}${row("회원명", x.name)}${row("전화번호", x.phone)}
-          ${row("DB 출처", x.dbSource)}${row("상태", x.status)}${row("계약 분류", x.contractType)}${row("등급 분류", x.grade)}
+          ${row("DB 출처", canonSrc(x.dbSource))}${row("상태", x.status)}${row("계약 분류", x.contractType)}${row("등급 분류", x.grade)}
           ${row("계약 금액", won(amt(x)) + "원")}${row("계약 기간", x.period)}${row("무료 바우처", x.voucher)}${row("업셀 여부", x.upsellNote)}${row("비고", x.note)}${extraRows(x, row)}
         </dl>
         <button class="vnav" id="vnext" title="다음 계약" ${i === list.length - 1 ? "disabled" : ""}>&gt;</button>
@@ -435,7 +444,7 @@ function openReadOnly(c) {
   $("#modalRoot").innerHTML = `<div class="modal"><div class="box" style="max-width:640px">
     <div class="vhead"><b>${esc(c.name)} (${esc(c.phone)})</b><span class="muted">보기 전용 · 담당자 ${esc(nameOf(c.ownerUid))}</span></div>
     <dl class="vcard" style="margin-bottom:12px">
-      ${row("입금 날짜", c.date)}${row("계약 분류", c.contractType)}${row("DB 출처", c.dbSource)}${row("상태", c.status)}${row("등급 분류", c.grade)}
+      ${row("입금 날짜", c.date)}${row("계약 분류", c.contractType)}${row("DB 출처", canonSrc(c.dbSource))}${row("상태", c.status)}${row("등급 분류", c.grade)}
       ${row("계약 금액", won(amt(c)) + "원")}${row("계약 기간", c.period)}${row("무료 바우처", c.voucher)}${row("비고", c.note)}${extraRows(c, row)}
       ${c.refund ? row("환불", `${won(refAmt(c))}원 · ${c.refundDate || ""} · ${c.refundGrade || ""} ${c.refundReason || ""}`) : ""}
     </dl><div class="actions"><button class="btn" id="roclose">닫기</button></div></div></div>`;
@@ -470,6 +479,7 @@ function openForm(c) {
       <div><label>DB 출처</label><select name="dbSource">${dbOptions(e.dbSource)}</select></div>
       <div><label>상태</label><select name="status">${opt(OPTIONS.status, e.status)}</select></div>
       <div id="permBox"><label>퍼미션 이름 (DB 출처가 퍼미션일 때)</label><select name="x_permName">${opt(OPTIONS.permNames || [], e.permName)}</select></div>
+      <div id="srcBox"><label>기타 DB 이름 (DB 출처가 기타일 때, 예: 차트픽)</label><input name="x_srcDetail" value="${esc(e.srcDetail)}" autocomplete="off"></div>
     </div>
     <div class="sec" id="secNew">
     <hr class="sep">
@@ -505,7 +515,7 @@ function openForm(c) {
     ${c && c.voucher && !c.voucherQty ? `<div class="muted">기존에 입력된 무료 바우처: ${esc(c.voucher)}</div>` : ""}
     <hr class="sep">
     <div class="sech">[검수 정보]</div>
-    <div class="grid">${EXTRA.filter(x => x[0] !== "permName").map(([k, l, t]) => `<div><label>${l}</label><input name="x_${k}" value="${esc(extraShow(t, e[k]))}" autocomplete="off"></div>`).join("")}</div>
+    <div class="grid">${EXTRA.filter(x => !["permName", "srcDetail"].includes(x[0])).map(([k, l, t]) => `<div><label>${l}</label><input name="x_${k}" value="${esc(extraShow(t, e[k]))}" autocomplete="off"></div>`).join("")}</div>
     <hr class="redline">
     <div class="sech" style="color:var(--red)">[환불 정보]</div>
     <div class="grid">
@@ -545,7 +555,10 @@ function openForm(c) {
   f.contractType.onchange = syncType; syncType();
   const syncRef = () => f.querySelectorAll("[name=refundGrade],[name=refundAmount],[name=refundDate],[name=refundReason]").forEach(el => el.disabled = !f.refund.checked);
   f.refund.onchange = syncRef; syncRef();
-  const syncPerm = () => { $("#permBox").style.display = (f.dbSource.value === "퍼미션" || f.x_permName.value) ? "" : "none"; };
+  const syncPerm = () => {
+    $("#permBox").style.display = (f.dbSource.value === "퍼미션" || f.x_permName.value) ? "" : "none";
+    $("#srcBox").style.display = (f.dbSource.value === "기타" || f.x_srcDetail.value) ? "" : "none";
+  };
   f.dbSource.onchange = syncPerm; syncPerm();
   f.kindYd.onchange = () => { if (f.kindYd.checked) f.kindJg.checked = false; };      // 용돈 / 잔금은 둘 중 하나만
   f.kindJg.onchange = () => { if (f.kindJg.checked) f.kindYd.checked = false; };
@@ -581,7 +594,8 @@ function openForm(c) {
       period: per.period || (c && !c.startDate ? c.period || "" : ""),
       voucherQty: vqty, voucherUnit: vqty ? vunit : "",
       voucher: vqty ? `${vqty}${vunit}` : (c && !c.voucherQty ? c.voucher || "" : ""),
-      upsellNote: c ? c.upsellNote || "" : "", note: applyPermNote(v.get(P + "note"), v.get("status"), v.get("dbSource"), v.get("x_permName"), true),
+      upsellNote: c ? c.upsellNote || "" : "", note: applyDbNote(v.get(P + "note"), { status: v.get("status"), src: v.get("dbSource"), perm: v.get("x_permName"), detail: v.get("x_srcDetail") },
+        c ? { status: c.status, src: canonSrc(c.dbSource), perm: c.permName, detail: c.srcDetail } : null),
       kind: f.kindYd.checked ? "용돈" : f.kindJg.checked ? "잔금" : "",
       ownerTier: tierOfUid(isAdmin() ? v.get("owner") : (c ? c.ownerUid : me.uid)),
       refund, refundGrade: refund ? v.get("refundGrade") : "", refundAmount: refund ? rAmt : 0,
@@ -609,7 +623,7 @@ function downloadCsv(lines, name) {
 }
 function exportCsv(rows) {
   const head = ["입금 날짜", "담당자", "회원명", "전화번호", "DB 출처", "상태", "계약 분류", "등급 분류", "계약 금액", "환불", "계약 기간", "무료 바우처", "업셀 여부", "비고", "이관 중 대상", "환불 등급", "환불 금액", "환불 날짜", "환불 사유", ...EXTRA.map(x => x[1]), "구분"];
-  downloadCsv([head, ...rows.map(c => [c.date, nameOf(c.ownerUid), c.name, c.phone, c.dbSource, c.status, c.contractType, c.grade, amt(c), isRefund(c) ? "환불" : "", c.period, c.voucher, c.upsellNote, c.note, c.transferLoginId ? `${c.transferName}(${c.transferLoginId})` : "", c.refundGrade || "", c.refund ? refAmt(c) : "", c.refundDate || "", c.refundReason || "", ...EXTRA.map(([k]) => c[k] ?? ""), c.kind || ""])], `회원목록_${ym || "전체"}.csv`);
+  downloadCsv([head, ...rows.map(c => [c.date, nameOf(c.ownerUid), c.name, c.phone, canonSrc(c.dbSource), c.status, c.contractType, c.grade, amt(c), isRefund(c) ? "환불" : "", c.period, c.voucher, c.upsellNote, c.note, c.transferLoginId ? `${c.transferName}(${c.transferLoginId})` : "", c.refundGrade || "", c.refund ? refAmt(c) : "", c.refundDate || "", c.refundReason || "", ...EXTRA.map(([k]) => c[k] ?? ""), c.kind || ""])], `회원목록_${ym || "전체"}.csv`);
 }
 
 /* ---------- 일별 콜량 입력 ---------- */
@@ -675,7 +689,9 @@ async function loadStatsData() {
   ]);
   stx.contracts = a.docs.map(d => ({ id: d.id, ...d.data() }));
   stx.dailies = c.docs.map(d => ({ id: d.id, ...d.data() }));
-  stx.supply = new Map(s.docs.map(d => [d.data().ownerUid, d.data().counts || {}]));
+  // 예전 이름('rt:급등포착훈련소' 등)으로 저장된 분배 수는 새 이름으로 합쳐서 읽는다.
+  const remap = counts => { const o = {}; for (const [k, v] of Object.entries(counts || {})) { const i = k.indexOf(":"), key = k.slice(0, i + 1) + canonSrc(k.slice(i + 1)); o[key] = (o[key] || 0) + (Number(v) || 0); } return o; };
+  stx.supply = new Map(s.docs.map(d => [d.data().ownerUid, remap(d.data().counts)]));
   stx.exec = e.exists() ? (e.data().rows || []) : [];
 }
 async function renderStats() {
@@ -735,7 +751,7 @@ function drawStats() {
 
   /* ③ DB 출처별 분배 수 / 실제 결제 수 */
   const groups = [["실시간", "rt", settings.realtime], ["구 DB", "old", settings.old]];
-  const paid = (uid, status, src) => stx.contracts.filter(c => c.ownerUid === uid && isNew(c) && c.status === status && c.dbSource === src).length;
+  const paid = (uid, status, src) => stx.contracts.filter(c => c.ownerUid === uid && isNew(c) && c.status === status && canonSrc(c.dbSource) === src).length;
   const cols = groups.flatMap(([, pre, list]) => list.map(s => ({ key: `${pre}:${s}`, src: s, status: pre === "rt" ? "실시간" : "구디비" })));
   const ctot = {}; cols.forEach(c => ctot[c.key] = { sup: 0, paid: 0 });
   const rowsC = owners.map(o => `<tr><td>${esc(o.name)}</td>${cols.map(c => {
@@ -1380,11 +1396,14 @@ function parseSheet(wb, sheetName, refYear) {
     EXTRA.forEach(([k, , ty, al]) => { if (al.length) ex[k] = xv(k, ty); });
     // DB 출처 / 비고
     const dbRaw = t("dbSource"), status = t("status");
-    const dbSource = ({ "급등": "급등포착훈련소", "개인db": "개인DB", "차프로(블)": "기타" })[dbRaw] || dbRaw;
+    const dbSource = canonSrc(dbRaw);
     const noteRaw = String(g("note") ?? "").trim();
-    let note = noteRaw;
-    if (dbRaw === "차프로(블)" && !note.includes("차프로(블)")) note = joinNote(note, "DB출처 : 차프로(블)");   // 기타로 바꾸되 원래 이름은 비고에 남긴다
-    note = applyPermNote(note, status, dbSource, ex.permName, false);
+    // 기타 DB: 비고의 'DB출처 : 차트픽 구디비'에서 이름(차트픽)을 읽어 둔다. (차프로(블)은 기타로 바꾸되 원래 이름을 남긴다)
+    if (!ex.srcDetail && dbSource === "기타") {
+      const m = /DB\s*출처\s*:\s*([^/]+)/.exec(noteRaw);
+      ex.srcDetail = dbRaw === "차프로(블)" ? "차프로(블)" : m ? m[1].replace(/\s*(실시간|구디비)\s*$/, "").trim() : "";
+    }
+    const note = applyDbNote(noteRaw, { status, src: dbSource, perm: ex.permName, detail: ex.srcDetail }, null);
     // 구분(용돈/잔금)과 계약 분류
     const kind = insp ? fillKind(r) : (["용돈", "잔금"].includes(t("kind")) ? t("kind") : "");
     let ctype = t("contractType") || "신규", typeRaw = "";
