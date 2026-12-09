@@ -59,7 +59,9 @@ let contracts = [], dailies = [], users = [], pendings = [], transfers = [];
 const selected = new Set();    // 관리자 목록에서 체크한 회원 id
 const PEND = "pending:";       // 아직 계정이 없는 담당자의 ownerUid 접두어
 const pendId = n => n.replace(/[\/\s]+/g, "_");
-let settings = { realtime: [...DEFAULT_DB.realtime], old: [...DEFAULT_DB.old] };
+// 실시간·구디비 구분 없이 같은 DB 출처 목록을 쓴다. (예전 설정 문서의 두 목록은 합쳐서 읽는다)
+const unifySrc = (a, b) => { const u = [...new Set([...(a || []), ...(b || [])])]; return { realtime: [...u], old: [...u] }; };
+let settings = unifySrc(DEFAULT_DB.realtime, DEFAULT_DB.old);
 
 const isMgr = () => me?.role === "sales" && me.tier === "M";                 // M 등급 영업사원
 const tierOfUid = uid => {
@@ -87,6 +89,43 @@ const isRefund = c => amt(c) < 0 || c.refund === true;   // 환불 표시(음수
 const refAmt = c => c.refund === true ? -Math.abs(Number(c.refundAmount) || 0) : (amt(c) < 0 ? amt(c) : 0);
 const posAmt = c => amt(c) > 0 ? amt(c) : 0;
 const isUpsell = c => c.contractType === "업셀";
+
+/* ---------- 검수시트 부가 항목 (시트의 나머지 내용을 그대로 보관) ---------- */
+// [저장 필드, 화면·CSV 이름, 종류(text|money), 엑셀 머리글(공백 제거·소문자)]
+const EXTRA = [
+  ["srcSheet", "출처 시트", "text", []],
+  ["branch", "지점", "text", ["지점"]],
+  ["payMethod", "결제방법", "text", ["결제방법"]],
+  ["typeRaw", "원본 분류", "text", []],
+  ["afterProfit", "수익본 이후 입금", "text", ["수익본이후입금"]],
+  ["expected", "입금 예정 계약", "text", ["입금예정계약"]],
+  ["support", "매출지원", "text", ["매출지원"]],
+  ["totalAmount", "총 계약금액", "money", ["총계약금액"]],
+  ["balance", "잔금", "money", ["잔금"]],
+  ["balancePaid", "잔금 입금 여부", "text", ["잔금입금여부"]],
+  ["sentDate", "계약서 발송일", "text", ["계약서발송일"]],
+  ["signDate", "서명 일자", "text", ["서명일자"]],
+  ["happyCall", "해피콜", "text", ["해피콜"]],
+  ["salesCall", "영업콜", "text", ["영업콜"]],
+  ["proxySign", "대리서명 여부", "text", ["대리서명여부"]],
+  ["prepay", "선지급", "money", ["선지급"]],
+  ["permName", "퍼미션 이름", "text", ["퍼미션이름"]]
+];
+// 금액 칸: 숫자로 읽히면 숫자, '-' 같은 문구면 그대로 둔다.
+const moneyVal = v => { const t = String(v ?? "").replace(/,/g, "").trim(); return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t; };
+const extraShow = (t, v) => t === "money" && typeof v === "number" ? won(v) : String(v ?? "");
+const extraOf = r => ({ ...Object.fromEntries(EXTRA.map(([k]) => [k, r[k] ?? ""])), kind: r.kind || "" });   // kind: 용돈 | 잔금 | ""
+const kindClass = k => k === "용돈" ? "k-yd" : k === "잔금" ? "k-jg" : "";
+const joinNote = (a, b) => a ? `${a} / ${b}` : b;
+// 상태가 실시간이고 DB 출처가 퍼미션이면 비고에 'DB출처 : 퍼미션(이름)'을 넣는다. (비고에 이미 DB출처 문구가 있으면 그대로 둔다)
+const PERM_RE = /(?:\s*\/\s*)?DB출처 : 퍼미션\([^)]*\)/g;
+function applyPermNote(note, status, src, name, redo) {
+  let n = String(note || "").trim();
+  if (redo) n = n.replace(PERM_RE, "").trim();            // 폼에서 이름을 바꾸면 앞서 자동으로 넣은 문구를 새로 만든다
+  if (status === "실시간" && src === "퍼미션" && name && !/DB\s*출처\s*:/.test(n)) n = joinNote(n, `DB출처 : 퍼미션(${name})`);
+  return n;
+}
+const extraRows = (c, row) => (c.kind ? row("구분", c.kind) : "") + EXTRA.map(([k, l, t]) => c[k] === undefined || c[k] === "" ? "" : row(l, extraShow(t, c[k]))).join("");
 
 /* ---------- 계약 기간 (시작일·종료일·무료 바우처) ---------- */
 const isDate = s => {
@@ -116,7 +155,7 @@ function buildPeriod(start, end, qty, unit) {
 }
 // 엑셀의 "26. 10. 1 ~ 26. 11. 1" 같은 문구를 yyyy-mm-dd 로 읽는다.
 function parsePeriodText(t) {
-  const m = /(\d{2,4})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})\s*~\s*(\d{2,4})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})/.exec(String(t || ""));
+  const m = /(\d{2,4})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})\s*\.?\s*~\s*(\d{2,4})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})/.exec(String(t || ""));
   if (!m) return null;
   const Y = v => String(v.length === 2 ? 2000 + +v : v);
   const a = `${Y(m[1])}-${pad(+m[2])}-${pad(+m[3])}`, b = `${Y(m[4])}-${pad(+m[5])}-${pad(+m[6])}`;
@@ -124,28 +163,15 @@ function parsePeriodText(t) {
 }
 
 /* ---------- DB 출처 (실시간 / 구디비) ---------- */
-const allSources = () => [...new Set([...settings.realtime, ...settings.old])];
-const srcTags = n => [settings.realtime.includes(n) ? "실시간" : null, settings.old.includes(n) ? "구디비" : null].filter(Boolean);
+const allSources = () => [...settings.realtime];
 function dbOptions(sel) {
   const list = allSources(); if (sel && !list.includes(sel)) list.push(sel);
-  return `<option value=""></option>` + list.map(s => {
-    const t = srcTags(s);
-    return `<option value="${esc(s)}" ${s === sel ? "selected" : ""}>${esc(s)} (${t.length ? t.join("/") : "미등록"})</option>`;
-  }).join("");
-}
-// 상태와 DB 출처가 맞지 않으면 안내 문구를 돌려준다. 맞으면 "".
-function checkSource(status, src) {
-  if (!status || !src) return "";
-  if (status === "실시간" && !settings.realtime.includes(src))
-    return `⚠ 잘못 기입하신 것 같습니다.\n\n상태가 '실시간'이면 DB 출처는 [${settings.realtime.join(", ")}] 중에서만 선택할 수 있습니다.\n'${src}'은(는) 실시간 DB 출처가 아닙니다.`;
-  if (status === "구디비" && !settings.old.includes(src))
-    return `⚠ 잘못 기입하신 것 같습니다.\n\n상태가 '구디비'이면 DB 출처는 [${settings.old.join(", ")}] 중에서만 선택할 수 있습니다.\n'${src}'은(는) 구디비 DB 출처가 아닙니다.`;
-  return "";
+  return `<option value=""></option>` + list.map(s => `<option value="${esc(s)}" ${s === sel ? "selected" : ""}>${esc(s)}${settings.realtime.includes(s) ? "" : " (미등록)"}</option>`).join("");
 }
 async function loadSettings() {
   try {
     const s = await getDoc(doc(db, "settings", "db"));
-    if (s.exists()) { const d = s.data(); settings = { realtime: d.realtime || [], old: d.old || [] }; }
+    if (s.exists()) { const d = s.data(); settings = unifySrc(d.realtime, d.old); }
   } catch (e) { console.warn("설정을 불러오지 못해 기본값을 사용합니다.", e); }
 }
 
@@ -300,12 +326,12 @@ function renderList() {
       </div>
       <div class="tblwrap"><table>
         <thead><tr>${adm ? '<th><input type="checkbox" id="selAll" style="width:auto"></th><th title="확인이 필요한 건">⚠</th>' : ""}<th>입금 날짜</th>${showOwner ? "<th>담당자</th>" : ""}${adm ? "<th>담당자 이관 중</th>" : ""}<th>회원명</th><th>전화번호</th><th>DB 출처</th><th>상태</th><th>계약 분류</th><th>등급 분류</th><th class="n">계약 금액</th><th>환불</th><th>계약 기간</th><th>업셀 여부 / 비고</th></tr></thead>
-        <tbody>${rows.map((c, i) => `<tr class="click ${isRefund(c) ? "refund" : ""}" data-id="${c.id}">
+        <tbody>${rows.map((c, i) => `<tr class="click ${kindClass(c.kind)} ${isRefund(c) ? "refund" : ""}" data-id="${c.id}">
           ${adm ? `<td class="sel"><input type="checkbox" data-sel="${c.id}" data-idx="${i}" style="width:auto" ${selected.has(c.id) ? "checked" : ""}></td><td class="c">${c.issueOpen === true ? `<span class="warnico" title="${esc(c.issue)}">⚠</span>` : ""}</td>` : ""}
           <td>${esc(c.date)}</td>${showOwner ? `<td>${esc(nameOf(c.ownerUid))}</td>` : ""}${adm ? `<td>${c.transferLoginId ? `<span class="tag warn">→ ${esc(c.transferName)} (${esc(c.transferLoginId)})</span>` : ""}</td>` : ""}
-          <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(c.dbSource)}</td><td>${esc(c.status)}</td><td>${esc(c.contractType)}</td><td>${esc(c.grade)}</td>
+          <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(c.dbSource)}</td><td>${esc(c.status)}</td><td>${esc(c.contractType)}${c.kind ? ` <span class="tag ${c.kind === "용돈" ? "yd" : "jg"}">${esc(c.kind)}</span>` : ""}</td><td>${esc(c.grade)}</td>
           <td class="n">${won(amt(c))}</td><td>${isRefund(c) ? `<span class="tag off">환불</span>${c.refund ? ` <span class="muted">${won(refAmt(c))}${c.refundDate ? " · " + esc(c.refundDate) : ""}</span>` : ""}` : ""}</td><td>${esc(c.period)}</td>
-          <td>${esc([c.upsellNote, c.note].filter(Boolean).join(" / ").slice(0, 24))}</td></tr>`).join("") || `<tr><td colspan="16" class="muted" style="padding:24px;text-align:center">데이터가 없습니다.</td></tr>`}</tbody>
+          ${(() => { const t = [c.upsellNote, c.note].filter(Boolean).join(" / "); return `<td title="${esc(t)}">${esc(t.slice(0, 40))}${t.length > 40 ? "…" : ""}</td>`; })()}</tr>`).join("") || `<tr><td colspan="16" class="muted" style="padding:24px;text-align:center">데이터가 없습니다.</td></tr>`}</tbody>
       </table></div>
       <p class="muted">행을 누르면 수정·삭제할 수 있습니다. 환불(계약 금액이 음수) 행은 빨간 배경으로 표시되며, 누르면 본 계약을 확인할 수 있습니다.${adm ? " 체크박스는 Shift를 누른 채 클릭하면 연속으로 선택됩니다." : ""}</p>
     </div>`;
@@ -390,7 +416,7 @@ function showOriginals(list, refund) {
         <dl class="vcard">
           ${row("입금 날짜", x.date)}${isAdmin() ? row("담당자", nameOf(x.ownerUid)) : ""}${row("회원명", x.name)}${row("전화번호", x.phone)}
           ${row("DB 출처", x.dbSource)}${row("상태", x.status)}${row("계약 분류", x.contractType)}${row("등급 분류", x.grade)}
-          ${row("계약 금액", won(amt(x)) + "원")}${row("계약 기간", x.period)}${row("무료 바우처", x.voucher)}${row("업셀 여부", x.upsellNote)}${row("비고", x.note)}
+          ${row("계약 금액", won(amt(x)) + "원")}${row("계약 기간", x.period)}${row("무료 바우처", x.voucher)}${row("업셀 여부", x.upsellNote)}${row("비고", x.note)}${extraRows(x, row)}
         </dl>
         <button class="vnav" id="vnext" title="다음 계약" ${i === list.length - 1 ? "disabled" : ""}>&gt;</button>
       </div>
@@ -410,7 +436,7 @@ function openReadOnly(c) {
     <div class="vhead"><b>${esc(c.name)} (${esc(c.phone)})</b><span class="muted">보기 전용 · 담당자 ${esc(nameOf(c.ownerUid))}</span></div>
     <dl class="vcard" style="margin-bottom:12px">
       ${row("입금 날짜", c.date)}${row("계약 분류", c.contractType)}${row("DB 출처", c.dbSource)}${row("상태", c.status)}${row("등급 분류", c.grade)}
-      ${row("계약 금액", won(amt(c)) + "원")}${row("계약 기간", c.period)}${row("무료 바우처", c.voucher)}${row("비고", c.note)}
+      ${row("계약 금액", won(amt(c)) + "원")}${row("계약 기간", c.period)}${row("무료 바우처", c.voucher)}${row("비고", c.note)}${extraRows(c, row)}
       ${c.refund ? row("환불", `${won(refAmt(c))}원 · ${c.refundDate || ""} · ${c.refundGrade || ""} ${c.refundReason || ""}`) : ""}
     </dl><div class="actions"><button class="btn" id="roclose">닫기</button></div></div></div>`;
   $("#roclose").onclick = closeModal;
@@ -421,6 +447,7 @@ function openForm(c) {
   const isUp0 = e.contractType === "업셀";
   const gradeBoxes = (name, list, sel) => `<div class="chk">${[...new Set([...list, ...sel.filter(g => name === "grades_up" || g !== "밸류업")])].map(g => `<label><input type="checkbox" name="${name}" value="${esc(g)}" ${sel.includes(g) ? "checked" : ""}>${esc(g)}</label>`).join("")}</div>`;
   const selG = e.grades || [];
+  const needKind = c && !e.kind && (/용돈/.test(e.note || "") || !selG.length);
   const voucherRow = p => `<div><label>무료 바우처 (수치 + 단위)</label>
         <div style="display:flex;gap:8px"><input name="${p}vqty" type="number" min="1" step="1" inputmode="numeric" placeholder="수치" value="${e.voucherQty || ""}" style="flex:1">
         <select name="${p}vunit" style="flex:1">${["일", "주", "개월", "년"].map(u => `<option ${u === (e.voucherUnit || "일") ? "selected" : ""}>${u}</option>`).join("")}</select></div></div>`;
@@ -431,16 +458,25 @@ function openForm(c) {
       <label class="inl"><input type="checkbox" name="issueDone"> 확인했습니다 (오류 표시 해제)</label></div>` : ""}
     <div class="grid">
       ${isAdmin() ? `<div class="full"><label>담당자</label><select name="owner">${ownerOptions(c ? c.ownerUid : (filterUid || me.uid))}</select></div>` : ""}
-      <div class="full"><label>계약 분류 * (아래에서 작성할 구역이 정해집니다)</label><select name="contractType">${opt(OPTIONS.contractType, e.contractType)}</select></div>
+      <div class="full"><label>계약 분류 * (선택한 분류의 입력란만 나타납니다)</label><select name="contractType">${opt(OPTIONS.contractType, e.contractType)}</select></div>
+      <div class="full"><label>구분 (계약이 아닌 입금이면 체크)</label>
+        <div class="chk"><label><input type="checkbox" name="kindYd" ${e.kind === "용돈" ? "checked" : ""}>용돈</label><label><input type="checkbox" name="kindJg" ${e.kind === "잔금" ? "checked" : ""}>잔금</label></div>
+        <div class="muted" ${needKind ? 'style="color:var(--warn)"' : ""}>${needKind ? "⚠ 비고에 '용돈'이 적혀 있거나 등급이 비어 있습니다. 용돈 또는 잔금이면 체크하세요." : "용돈은 연한 파랑, 잔금은 연한 회색 배경으로 목록에 표시됩니다."}</div></div>
+    </div>
+    <div class="sech" style="margin-top:14px">[회원 정보]</div>
+    <div class="grid">
+      <div><label>회원명 *</label><input name="name" value="${esc(e.name)}" required></div>
+      <div><label>전화번호 *</label><input name="phone" inputmode="tel" value="${esc(e.phone)}" required></div>
+      <div><label>DB 출처</label><select name="dbSource">${dbOptions(e.dbSource)}</select></div>
+      <div><label>상태</label><select name="status">${opt(OPTIONS.status, e.status)}</select></div>
+      <div id="permBox"><label>퍼미션 이름 (DB 출처가 퍼미션일 때)</label><select name="x_permName">${opt(OPTIONS.permNames || [], e.permName)}</select></div>
     </div>
     <div class="sec" id="secNew">
+    <hr class="sep">
     <div class="sech">[신규 회원 정보]</div>
     <div class="grid">
       <div><label>입금 날짜 *</label><input type="date" name="date" value="${esc(e.date)}"></div>
-      <div><label>회원명 *</label><input name="name" value="${esc(e.name)}" required></div>
-      <div><label>전화번호 *</label><input name="phone" inputmode="tel" value="${esc(e.phone)}" required></div>
-      <div><label>DB 출처 (실시간/구디비 구분 표시)</label><select name="dbSource">${dbOptions(e.dbSource)}</select></div>
-      <div><label>상태</label><select name="status">${opt(OPTIONS.status, e.status)}</select></div>
+      <div></div>
       <div class="full"><label>등급 분류 (밸류업은 여기서 제외)</label>${gradeBoxes("grades_new", OPTIONS.grades.filter(g => g !== "밸류업"), isUp0 ? [] : selG)}</div>
       <div><label>계약 금액 (원)</label><input name="n_amount" inputmode="numeric" value="${!isUp0 && e.amount ? won(e.amount) : ""}"></div>
       <div></div>
@@ -450,8 +486,8 @@ function openForm(c) {
       <div id="n_phint" class="muted" style="align-self:end;padding-bottom:9px"></div>
       <div class="full"><label>비고</label><textarea name="n_note">${isUp0 ? "" : esc(e.note)}</textarea></div>
     </div></div>
-    <hr class="sep">
     <div class="sec" id="secUp">
+    <hr class="sep">
     <div class="sech">[업셀 정보]</div>
     <div class="grid">
       <div><label>입금 날짜 *</label><input type="date" name="u_date" value="${isUp0 ? esc(e.date) : ""}"></div>
@@ -467,6 +503,9 @@ function openForm(c) {
     </div></div>
     ${c && c.period && !c.startDate ? `<div class="muted" style="margin-top:8px">기존에 입력된 계약 기간: ${esc(c.period)} (시작일·종료일을 입력하면 바뀝니다)</div>` : ""}
     ${c && c.voucher && !c.voucherQty ? `<div class="muted">기존에 입력된 무료 바우처: ${esc(c.voucher)}</div>` : ""}
+    <hr class="sep">
+    <div class="sech">[검수 정보]</div>
+    <div class="grid">${EXTRA.filter(x => x[0] !== "permName").map(([k, l, t]) => `<div><label>${l}</label><input name="x_${k}" value="${esc(extraShow(t, e[k]))}" autocomplete="off"></div>`).join("")}</div>
     <hr class="redline">
     <div class="sech" style="color:var(--red)">[환불 정보]</div>
     <div class="grid">
@@ -500,14 +539,16 @@ function openForm(c) {
   const syncType = () => {
     const up = f.contractType.value === "업셀";
     $("#secNew").classList.toggle("off", up); $("#secUp").classList.toggle("off", !up);
-    $("#secNew").querySelectorAll("input,select,textarea").forEach(el => { if (!["name", "phone", "dbSource", "status"].includes(el.name)) el.disabled = up; });
+    $("#secNew").querySelectorAll("input,select,textarea").forEach(el => el.disabled = up);
     $("#secUp").querySelectorAll("input,select,textarea").forEach(el => el.disabled = !up);
   };
   f.contractType.onchange = syncType; syncType();
   const syncRef = () => f.querySelectorAll("[name=refundGrade],[name=refundAmount],[name=refundDate],[name=refundReason]").forEach(el => el.disabled = !f.refund.checked);
   f.refund.onchange = syncRef; syncRef();
-  const warn = () => { const m = checkSource(f.status.value, f.dbSource.value); if (m) alert(m); };
-  f.dbSource.onchange = warn; f.status.onchange = warn;
+  const syncPerm = () => { $("#permBox").style.display = (f.dbSource.value === "퍼미션" || f.x_permName.value) ? "" : "none"; };
+  f.dbSource.onchange = syncPerm; syncPerm();
+  f.kindYd.onchange = () => { if (f.kindYd.checked) f.kindJg.checked = false; };      // 용돈 / 잔금은 둘 중 하나만
+  f.kindJg.onchange = () => { if (f.kindJg.checked) f.kindYd.checked = false; };
   $("#ccancel").onclick = closeModal;
   if (c) $("#cdel").onclick = async () => {
     if (!confirm(`'${c.name}' 회원을 삭제할까요? 되돌릴 수 없습니다.`)) return;
@@ -517,8 +558,6 @@ function openForm(c) {
   f.onsubmit = async ev => {
     ev.preventDefault();
     const v = new FormData(f);
-    const bad = checkSource(v.get("status"), v.get("dbSource"));
-    if (bad) { alert(bad); return; }
     const type = v.get("contractType"), P = type === "업셀" ? "u_" : "n_";
     if (!type) { alert("계약 분류(신규/업셀)를 선택하세요."); return; }
     const grades = v.getAll(type === "업셀" ? "grades_up" : "grades_new");
@@ -542,12 +581,14 @@ function openForm(c) {
       period: per.period || (c && !c.startDate ? c.period || "" : ""),
       voucherQty: vqty, voucherUnit: vqty ? vunit : "",
       voucher: vqty ? `${vqty}${vunit}` : (c && !c.voucherQty ? c.voucher || "" : ""),
-      upsellNote: c ? c.upsellNote || "" : "", note: v.get(P + "note").trim(),
+      upsellNote: c ? c.upsellNote || "" : "", note: applyPermNote(v.get(P + "note"), v.get("status"), v.get("dbSource"), v.get("x_permName"), true),
+      kind: f.kindYd.checked ? "용돈" : f.kindJg.checked ? "잔금" : "",
       ownerTier: tierOfUid(isAdmin() ? v.get("owner") : (c ? c.ownerUid : me.uid)),
       refund, refundGrade: refund ? v.get("refundGrade") : "", refundAmount: refund ? rAmt : 0,
       refundDate: refund ? v.get("refundDate") : "", refundReason: refund ? v.get("refundReason").trim() : "",
       updatedAt: serverTimestamp()
     };
+    EXTRA.forEach(([k, , t]) => { const x = String(v.get("x_" + k) ?? "").trim(); data[k] = t === "money" ? moneyVal(x) : x; });
     if (f.issueDone?.checked) data.issueOpen = false;
     if (isAdmin() && c && data.ownerUid !== c.ownerUid) { data.transferName = deleteField(); data.transferLoginId = deleteField(); }
     try {
@@ -567,8 +608,8 @@ function downloadCsv(lines, name) {
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); URL.revokeObjectURL(a.href);
 }
 function exportCsv(rows) {
-  const head = ["입금 날짜", "담당자", "회원명", "전화번호", "DB 출처", "상태", "계약 분류", "등급 분류", "계약 금액", "환불", "계약 기간", "무료 바우처", "업셀 여부", "비고", "이관 중 대상", "환불 등급", "환불 금액", "환불 날짜", "환불 사유"];
-  downloadCsv([head, ...rows.map(c => [c.date, nameOf(c.ownerUid), c.name, c.phone, c.dbSource, c.status, c.contractType, c.grade, amt(c), isRefund(c) ? "환불" : "", c.period, c.voucher, c.upsellNote, c.note, c.transferLoginId ? `${c.transferName}(${c.transferLoginId})` : "", c.refundGrade || "", c.refund ? refAmt(c) : "", c.refundDate || "", c.refundReason || ""])], `회원목록_${ym || "전체"}.csv`);
+  const head = ["입금 날짜", "담당자", "회원명", "전화번호", "DB 출처", "상태", "계약 분류", "등급 분류", "계약 금액", "환불", "계약 기간", "무료 바우처", "업셀 여부", "비고", "이관 중 대상", "환불 등급", "환불 금액", "환불 날짜", "환불 사유", ...EXTRA.map(x => x[1]), "구분"];
+  downloadCsv([head, ...rows.map(c => [c.date, nameOf(c.ownerUid), c.name, c.phone, c.dbSource, c.status, c.contractType, c.grade, amt(c), isRefund(c) ? "환불" : "", c.period, c.voucher, c.upsellNote, c.note, c.transferLoginId ? `${c.transferName}(${c.transferLoginId})` : "", c.refundGrade || "", c.refund ? refAmt(c) : "", c.refundDate || "", c.refundReason || "", ...EXTRA.map(([k]) => c[k] ?? ""), c.kind || ""])], `회원목록_${ym || "전체"}.csv`);
 }
 
 /* ---------- 일별 콜량 입력 ---------- */
@@ -1126,7 +1167,13 @@ function openBulkImport() {
   const keyOf = (phone, name, date, type, amount) => `${digits(phone) || name}|${date}|${type || "신규"}|${amount || 0}`;
   async function readSheet() {
     $("#berr").textContent = ""; $("#bgo").disabled = true; $("#bprev").innerHTML = "읽는 중...";
-    const res = parseSheet(wb, $("#bsheet").value, new Date().getFullYear());
+    const sheetSel = $("#bsheet").value, per = [], allRows = []; let res;
+    for (const n of (sheetSel === "*" ? wb.SheetNames : [sheetSel])) {
+      const x = parseSheet(wb, n, new Date().getFullYear());
+      if (x.error) { if (sheetSel !== "*") res = x; continue; }
+      per.push(`${n} ${x.rows.length}행${x.insp ? " · 검수시트 형식" : ""}`); allRows.push(...x.rows);
+    }
+    if (!res) res = (allRows.length || sheetSel !== "*") ? { rows: allRows } : { error: "'회원명' 열이 있는 시트를 찾지 못했습니다." };
     if (res.error) { $("#bprev").textContent = ""; $("#berr").textContent = res.error; return; }
     let ex;
     try { ex = await getDocs(collection(db, "contracts")); } catch (er) { $("#berr").textContent = "기존 데이터 확인 실패: " + (er.code || er.message); return; }
@@ -1137,12 +1184,17 @@ function openBulkImport() {
       if (!r.name) { bad++; return; }
       if (!isDate(r.date)) { nodate++; return; }
       const k = keyOf(r.phone, r.name, r.date, r.contractType, r.amount);
-      if (have.has(k) || seen.has(k)) { dup++; return; }
-      seen.add(k); r.owner = r.owner || "담당자미상"; todo.push(r);
+      const ko = `${k}|${nk(r.owner)}`;          // 같은 건이라도 담당자가 다르면 별건(공동 실적 등)으로 본다
+      if (have.has(k) || seen.has(ko)) { dup++; return; }
+      seen.add(ko); r.owner = r.owner || "담당자미상";
+      const ip = [];
+      if (r.dbSource && !allSources().includes(r.dbSource)) ip.push(`[DB출처] '${r.dbSource}'은(는) 등록되지 않은 DB 출처입니다.`);
+      if (ip.length) r.issue = [r.issue, ...ip].filter(Boolean).join(" | ");
+      todo.push(r);
       by.set(r.owner, (by.get(r.owner) || 0) + 1);
     });
     const iss = todo.filter(r => issueFields(r.issue).issueOpen).length;
-    $("#bprev").innerHTML = `<div class="sum"><div><span class="muted">읽은 행</span><b>${res.rows.length}</b></div><div><span class="muted">새로 저장</span><b>${todo.length}</b></div><div><span class="muted">이미 있음(제외)</span><b>${dup}</b></div><div><span class="muted">날짜·이름 없음(제외)</span><b>${nodate + bad}</b></div><div><span class="muted">오류 표시</span><b style="color:var(--warn)">${iss}</b></div></div>
+    $("#bprev").innerHTML = `<div class="muted" style="margin-bottom:6px">읽은 시트: ${esc(per.join(" / "))}</div><div class="sum"><div><span class="muted">읽은 행</span><b>${res.rows.length}</b></div><div><span class="muted">새로 저장</span><b>${todo.length}</b></div><div><span class="muted">이미 있음(제외)</span><b>${dup}</b></div><div><span class="muted">날짜·이름 없음(제외)</span><b>${nodate + bad}</b></div><div><span class="muted">오류 표시</span><b style="color:var(--warn)">${iss}</b></div></div>
       <div class="tblwrap" style="max-height:260px;overflow:auto"><table><thead><tr><th>담당자</th><th class="n">건수</th><th>계정</th></tr></thead><tbody>${[...by].sort((a, b) => b[1] - a[1]).map(([n, c]) => { const u = users.find(x => nk(x.name) === nk(n)); return `<tr><td>${esc(n)}</td><td class="n">${c}</td><td>${u ? `<span class="tag ok">${esc(u.loginId)}${isResigned(u) ? " · 퇴사" : ""}</span>` : '<span class="tag warn">미가입(이름으로 보관)</span>'}</td></tr>`; }).join("")}</tbody></table></div>`;
     $("#bgo").disabled = !todo.length; $("#bgo").textContent = todo.length ? `${todo.length}건 가져오기` : "가져오기";
   }
@@ -1150,9 +1202,9 @@ function openBulkImport() {
     const f = e.target.files[0]; if (!f) return;
     try {
       await loadXlsxLib();
-      wb = XLSX.read(await f.arrayBuffer(), { type: "array", cellDates: true });
-      $("#bsheet").innerHTML = wb.SheetNames.map(n => `<option>${esc(n)}</option>`).join("");
-      const pref = wb.SheetNames.indexOf("영업관리"); if (pref >= 0) $("#bsheet").selectedIndex = pref;
+      wb = XLSX.read(await f.arrayBuffer(), { type: "array", cellDates: true, cellStyles: true });
+      $("#bsheet").innerHTML = (wb.SheetNames.length > 1 ? '<option value="*">모든 시트 한꺼번에</option>' : "") + wb.SheetNames.map(n => `<option>${esc(n)}</option>`).join("");
+      if (wb.SheetNames.includes("영업관리")) $("#bsheet").value = "영업관리";
       $("#bsheetWrap").classList.toggle("hidden", wb.SheetNames.length < 2);
       readSheet();
     } catch (er) { console.error(er); $("#berr").textContent = "파일을 읽지 못했습니다: " + (er.message || er); }
@@ -1174,7 +1226,7 @@ function openBulkImport() {
           dbSource: r.dbSource, status: r.status, contractType: r.contractType, grades: r.grades, grade: r.grade,
           amount: r.amount, refund: !!r.refund, refundAmount: r.refundAmount || 0, refundDate: r.refundDate || "", refundGrade: r.refundGrade || "", refundReason: r.refundReason || "",
           period: r.period, startDate: r.startDate, endDate: r.endDate, endFinal: r.endFinal, voucher: r.voucher, upsellNote: r.upsellNote, note: r.note,
-          ...issueFields(r.issue), createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+          ...issueFields(r.issue), ...extraOf(r), createdAt: serverTimestamp(), updatedAt: serverTimestamp()
         };
         ops.push(b => b.set(doc(collection(db, "contracts")), data));
       });
@@ -1189,40 +1241,32 @@ function openBulkImport() {
 let draft = null;
 function renderSettings() {
   if (!isSuper()) { $("#view").innerHTML = `<div class="card">슈퍼 관리자만 사용할 수 있습니다.</div>`; return; }
-  if (!draft) draft = { realtime: [...settings.realtime], old: [...settings.old] };
-  const panel = (key, title, desc) => `<div class="card" style="flex:1;min-width:280px;margin:0;border:1px solid var(--line);box-shadow:none">
-    <h3 style="margin:0 0 4px">${title}</h3><p class="muted" style="margin:0 0 10px">${desc}</p>
-    <div class="chips">${draft[key].map((n, i) => `<span class="chip">${esc(n)}<button data-rm="${key}:${i}" title="삭제">×</button></span>`).join("") || '<span class="muted">비어 있음</span>'}</div>
-    <div class="bar" style="margin:10px 0 0"><div class="grow"><input data-add="${key}" placeholder="DB 출처 이름 입력 후 Enter"></div><button class="btn ghost" data-addbtn="${key}">추가</button></div></div>`;
-  const names = [...new Set([...draft.realtime, ...draft.old])];
+  if (!draft) draft = { list: [...allSources()] };
   $("#view").innerHTML = `<div class="card">
-    <div style="display:flex;gap:14px;flex-wrap:wrap">
-      ${panel("realtime", "실시간 DB 출처", "상태가 '실시간'인 회원에게 선택할 수 있는 DB 출처")}
-      ${panel("old", "구디비 DB 출처", "상태가 '구디비'인 회원에게 선택할 수 있는 DB 출처")}
-    </div>
-    <h3 style="margin:20px 0 8px">입력창 콤보박스에 표시될 목록</h3>
-    <div class="tblwrap"><table style="max-width:420px"><thead><tr><th>DB 출처</th><th>실시간</th><th>구디비</th></tr></thead>
-      <tbody>${names.map(n => `<tr><td>${esc(n)}</td><td>${draft.realtime.includes(n) ? '<span class="tag ok">실시간</span>' : ""}</td><td>${draft.old.includes(n) ? '<span class="tag">구디비</span>' : ""}</td></tr>`).join("")}</tbody></table></div>
+    <h3 style="margin:0 0 4px">DB 출처 목록</h3>
+    <p class="muted" style="margin:0 0 10px">여기에 등록한 DB 출처는 상태가 '실시간'이든 '구디비'든 모두 선택할 수 있습니다.</p>
+    <div class="chips">${draft.list.map((n, i) => `<span class="chip">${esc(n)}<button data-rm="${i}" title="삭제">×</button></span>`).join("") || '<span class="muted">비어 있음</span>'}</div>
+    <div class="bar" style="margin:10px 0 0"><div class="grow"><input id="sadd" placeholder="DB 출처 이름 입력 후 Enter"></div><button class="btn ghost" id="saddbtn">추가</button></div>
     <div class="err" id="serr"></div>
     <div class="actions"><button class="btn ghost" id="sdef" title="firebase-config.js의 기본 목록을 화면에 불러옵니다(저장 전까지 적용되지 않음)">엑셀 기준 목록 불러오기</button><button class="btn ghost" id="sreset">되돌리기</button><button class="btn" id="ssave">저장</button></div>
-    <p class="muted">같은 이름을 양쪽에 모두 넣을 수 있습니다(예: 급등). 이미 입력된 회원 데이터는 바뀌지 않으며, 앞으로 저장하는 회원부터 이 기준으로 검사합니다.</p></div>`;
-  const add = key => {
-    const inp = $(`input[data-add="${key}"]`), n = inp.value.trim().replace(/\s+/g, " ");
+    <p class="muted">이미 입력된 회원 데이터는 바뀌지 않으며, 앞으로 저장하는 회원부터 이 목록에서 고릅니다. 'DB 분배 수' 통계는 실시간·구디비 각각 이 목록으로 표시됩니다.</p></div>`;
+  const add = () => {
+    const inp = $("#sadd"), n = inp.value.trim().replace(/\s+/g, " ");
     if (!n) return;
     if (n.includes(",")) { $("#serr").textContent = "이름에 쉼표(,)는 쓸 수 없습니다."; return; }
-    if (!draft[key].includes(n)) draft[key].push(n);
-    renderSettings(); $(`input[data-add="${key}"]`).focus();
+    if (!draft.list.includes(n)) draft.list.push(n);
+    renderSettings(); $("#sadd").focus();
   };
-  $("#view").querySelectorAll("input[data-add]").forEach(i => i.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); add(i.dataset.add); } });
-  $("#view").querySelectorAll("button[data-addbtn]").forEach(b => b.onclick = () => add(b.dataset.addbtn));
-  $("#view").querySelectorAll("button[data-rm]").forEach(b => b.onclick = () => { const [k, i] = b.dataset.rm.split(":"); draft[k].splice(+i, 1); renderSettings(); });
-  $("#sdef").onclick = () => { draft = { realtime: [...DEFAULT_DB.realtime], old: [...DEFAULT_DB.old] }; renderSettings(); toast("목록을 불러왔습니다. [저장]을 눌러야 적용됩니다."); };
+  $("#sadd").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); add(); } };
+  $("#saddbtn").onclick = add;
+  $("#view").querySelectorAll("button[data-rm]").forEach(b => b.onclick = () => { draft.list.splice(+b.dataset.rm, 1); renderSettings(); });
+  $("#sdef").onclick = () => { draft = { list: [...unifySrc(DEFAULT_DB.realtime, DEFAULT_DB.old).realtime] }; renderSettings(); toast("목록을 불러왔습니다. [저장]을 눌러야 적용됩니다."); };
   $("#sreset").onclick = () => { draft = null; renderSettings(); };
   $("#ssave").onclick = async () => {
-    if (!draft.realtime.length) { $("#serr").textContent = "실시간 DB 출처는 최소 1개 이상 필요합니다."; return; }
+    if (!draft.list.length) { $("#serr").textContent = "DB 출처는 최소 1개 이상 필요합니다."; return; }
     try {
-      await setDoc(doc(db, "settings", "db"), { realtime: draft.realtime, old: draft.old, updatedAt: serverTimestamp(), updatedBy: me.uid });
-      settings = { realtime: [...draft.realtime], old: [...draft.old] };
+      await setDoc(doc(db, "settings", "db"), { realtime: draft.list, old: draft.list, updatedAt: serverTimestamp(), updatedBy: me.uid });
+      settings = unifySrc(draft.list, draft.list);
       toast("DB 출처 설정을 저장했습니다.");
     } catch (er) { console.error(er); $("#serr").textContent = "저장 실패: " + (er.code || er.message); }
   };
@@ -1283,12 +1327,32 @@ function cellDate(v, refYear) {
 }
 function parseSheet(wb, sheetName, refYear) {
   const ws = wb.Sheets[sheetName];
-  const raw = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: "", blankrows: false });
-  const txt = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: "", blankrows: false });
+  const raw = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: "", blankrows: true });
+  const txt = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: "", blankrows: true });
+  const r0 = ws["!ref"] ? XLSX.utils.decode_range(ws["!ref"]).s.r : 0;      // 실제 시트 행 번호 = r0 + 인덱스 + 1
   const hi = raw.slice(0, 15).findIndex(r => r.some(c => normH(c) === "회원명"));
   if (hi < 0) return { error: "'회원명' 열이 있는 머리글 행을 찾지 못했습니다. 회원 목록 시트를 선택해 주세요." };
-  const col = {};
-  raw[hi].forEach((h, i) => { for (const [k, al] of Object.entries(HEADER_ALIASES)) if (col[k] === undefined && al.includes(normH(h))) col[k] = i; });
+  const hn = raw[hi].map(normH);
+  // 'FVS 계약 검수시트' 형식: '분류'(신규/업셀)와 '계약분류'(등급)가 따로 있고 '등급분류'는 없다.
+  const insp = hn.includes("분류") && hn.includes("계약분류") && !hn.includes("등급분류") && !hn.includes("등급");
+  const AL = { ...HEADER_ALIASES, kind: ["구분"] };
+  EXTRA.forEach(([k, , , al]) => { if (al.length) AL[k] = al; });
+  if (insp) Object.assign(AL, {
+    date: ["입금일", "입금날짜"], phone: ["회원번호", "전화번호", "연락처", "휴대폰"], status: ["실시간/구디비", "상태"],
+    contractType: ["분류"], grade: ["계약분류"], period: ["계약서기간", "계약기간"], refundAmount: ["환불금액", "환불"]
+  });
+  const col = {}, ownerCols = [];                 // 담당자 머리글이 두 번 나오는 시트(갈산)는 값이 있는 쪽을 쓴다
+  raw[hi].forEach((h, i) => {
+    for (const [k, al] of Object.entries(AL)) if (col[k] === undefined && al.includes(normH(h))) col[k] = i;
+    if (normH(h) === "담당자") ownerCols.push(i);
+  });
+  // 검수시트는 용돈 행을 진한 파랑(0B5394), 잔금 행을 검정으로 칠해 둔다. 계약분류 칸의 배경색으로 구분을 읽는다.
+  const fillKind = rr => {
+    if (!insp || col.grade === undefined) return "";
+    const f = ws[XLSX.utils.encode_cell({ r: r0 + rr, c: col.grade })]?.s;
+    const rgb = String(f?.fgColor?.rgb || "").toUpperCase().slice(-6);
+    return f?.patternType !== "solid" ? "" : rgb === "0B5394" ? "용돈" : rgb === "000000" ? "잔금" : "";
+  };
   const rows = [];
   for (let r = hi + 1; r < raw.length; r++) {
     const g = k => col[k] === undefined ? "" : raw[r][col[k]];
@@ -1298,17 +1362,52 @@ function parseSheet(wb, sheetName, refYear) {
     let phone = t("phone"); const dg = digits(phone);
     phone = (dg.length === 10 && dg.startsWith("10")) ? fmtPhone("0" + dg) : fmtPhone(phone);
     const grades = String(g("grade")).split(/[,，/]/).map(x => x.trim()).filter(Boolean);
+    const date = cellDate(g("date"), refYear);
     const sd = cellDate(g("startD"), refYear), ed = cellDate(g("endD"), refYear);
-    const pp = (sd && ed && ed >= sd) ? { startDate: sd, endDate: ed, endFinal: ed, period: `${sd} ~ ${ed}` } : parsePeriodText(t("period"));
+    let pp = (sd && ed && ed >= sd) ? { startDate: sd, endDate: ed, endFinal: ed, period: `${sd} ~ ${ed}` } : parsePeriodText(t("period"));
+    // 검수시트의 '계약서 기간'이 일수(30, 90, 365 …)면 입금일부터 그 일수만큼으로 계산한다.
+    const days = insp && typeof g("period") === "number" ? Math.round(g("period")) : 0;
+    if (!pp && days > 0 && isDate(date)) { const e = addSpan(date, days, "일"); pp = { startDate: date, endDate: e, endFinal: e, period: `${date} ~ ${e}` }; }
     const rfAmt = Math.abs(toNum(g("refundAmount"))), rfDate = cellDate(g("refundDate"), refYear);
+    // 부가 항목(지점·결제방법·잔금·검수 일자·퍼미션 이름 등)
+    const xv = (k, ty) => {
+      const v = g(k);
+      if (v instanceof Date && !isNaN(v)) return cellDate(v, refYear);
+      if (ty === "money") return typeof v === "number" ? v : moneyVal(t(k));
+      return typeof v === "number" ? String(v) : t(k);
+    };
+    const ex = {};
+    EXTRA.forEach(([k, , ty, al]) => { if (al.length) ex[k] = xv(k, ty); });
+    // DB 출처 / 비고
+    const dbRaw = t("dbSource"), status = t("status");
+    const dbSource = ({ "급등": "급등포착훈련소", "개인db": "개인DB", "차프로(블)": "기타" })[dbRaw] || dbRaw;
+    const noteRaw = String(g("note") ?? "").trim();
+    let note = noteRaw;
+    if (dbRaw === "차프로(블)" && !note.includes("차프로(블)")) note = joinNote(note, "DB출처 : 차프로(블)");   // 기타로 바꾸되 원래 이름은 비고에 남긴다
+    note = applyPermNote(note, status, dbSource, ex.permName, false);
+    // 구분(용돈/잔금)과 계약 분류
+    const kind = insp ? fillKind(r) : (["용돈", "잔금"].includes(t("kind")) ? t("kind") : "");
+    let ctype = t("contractType") || "신규", typeRaw = "";
+    const ip = [];
+    if (insp) {
+      typeRaw = t("contractType");
+      if (typeRaw === "업셀" || typeRaw === "빌드업셀") ctype = "업셀";
+      else if (typeRaw === "신규") ctype = "신규";
+      else { ctype = "신규"; if (!kind) ip.push(`[분류] 분류가 '${typeRaw || "(빈칸)"}'이라 신규로 넣었습니다. 계약이 아닌 건인지 확인하세요.`); }
+      if (typeRaw === ctype) typeRaw = "";
+      if (!kind && (/용돈/.test(noteRaw) || !grades.length)) ip.push("[구분] 비고에 '용돈'이 있거나 등급이 비어 있습니다. 용돈 / 잔금 여부를 체크박스로 구분해 주세요.");
+    }
+    ex.srcSheet = insp ? sheetName : ""; ex.typeRaw = typeRaw;
     const base = {
-      line: r + 1, name, phone, date: cellDate(g("date"), refYear),
-      dbSource: ({ "급등": "급등포착훈련소", "개인db": "개인DB" })[t("dbSource")] || t("dbSource"), status: t("status"), contractType: t("contractType") || "신규",
+      line: r0 + r + 1, name, phone, date,
+      dbSource, status, contractType: ctype, kind,
       grades, grade: grades.join(", "), amount: toNum(g("amount")), period: pp ? pp.period : t("period"), startDate: pp?.startDate || "", endDate: pp?.endDate || "", endFinal: pp?.endFinal || "", voucher: t("voucher"),
-      upsellNote: String(g("upsellNote") ?? "").trim(), note: String(g("note") ?? "").trim(),
+      upsellNote: String(g("upsellNote") ?? "").trim(), note,
       refund: rfAmt > 0, refundAmount: rfAmt, refundDate: rfAmt > 0 ? rfDate : "", refundGrade: rfAmt > 0 ? (grades[0] || "") : "", refundReason: t("refundReason"),
-      owner: String(g("owner") ?? "").trim().replace(/\s+/g, " "), issue: String(g("issue") ?? "").trim(),
-      callCount: g("callCount") === "" ? null : toNum(g("callCount")), callTime: g("callTime") === "" ? null : toNum(g("callTime"))
+      owner: ownerCols.map(i => String(raw[r][i] ?? "").trim()).find(Boolean)?.replace(/\s+/g, " ") || "",
+      issue: [String(g("issue") ?? "").trim(), ...ip].filter(Boolean).join(" | "),
+      callCount: g("callCount") === "" ? null : toNum(g("callCount")), callTime: g("callTime") === "" ? null : toNum(g("callTime")),
+      ...ex
     };
     rows.push(base);
     // 예전 양식: 같은 행에 업셀 날짜·금액이 있으면 '업셀' 행을 하나 더 만든다.
@@ -1317,7 +1416,7 @@ function parseSheet(wb, sheetName, refYear) {
       rows.push({ ...base, contractType: "업셀", date: cellDate(g("upsellDate"), refYear), amount: upAmt, period: "", voucher: "", upsellNote: "", note: "", callCount: null, callTime: null });
     }
   }
-  return { rows };
+  return { rows, insp };
 }
 
 function openImport() {
@@ -1382,8 +1481,6 @@ function openImport() {
       r.tip = "";
       if (!r.name) { r.st = "err"; r.msg = "회원명 없음"; return; }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(r.finalDate || "")) { r.st = "err"; r.msg = "날짜 없음"; return; }
-      const bad = checkSource(r.status, r.dbSource);
-      if (bad) { r.st = "err"; r.msg = `${r.status}·${r.dbSource || "-"} 불일치`; r.tip = bad; return; }
       const k = keyOf(r.phone, r.name, r.finalDate, r.contractType, r.amount);
       if (existing.get(`${uid}|${r.finalDate.slice(0, 7)}`)?.has(k)) { r.st = "dup"; r.msg = "이미 등록됨"; return; }
       if (seen.has(k)) { r.st = "dup"; r.msg = "파일 내 중복"; return; }
@@ -1396,7 +1493,7 @@ function openImport() {
     const n = parsed.filter(r => r.use && r.st !== "err").length;
     $("#xprev").innerHTML = `<div class="muted" style="margin-bottom:6px">총 ${parsed.length}행 · 신규 ${parsed.filter(r => r.st === "ok").length} · 중복 ${parsed.filter(r => r.st === "dup").length} · 오류 ${parsed.filter(r => r.st === "err").length}</div>
       <div class="tblwrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>저장</th><th>상태</th><th>입금 날짜</th><th>회원명</th><th>전화번호</th><th>DB</th><th>상태</th><th>분류</th><th>등급</th><th class="n">계약 금액</th><th>콜량</th><th>콜 시간</th></tr></thead><tbody>
-      ${parsed.map((r, i) => `<tr class="${r.amount < 0 ? "refund" : ""}"><td><input type="checkbox" data-i="${i}" style="width:auto" ${r.use ? "checked" : ""} ${r.st === "err" ? "disabled" : ""}></td>
+      ${parsed.map((r, i) => `<tr class="${kindClass(r.kind)} ${r.amount < 0 ? "refund" : ""}"><td><input type="checkbox" data-i="${i}" style="width:auto" ${r.use ? "checked" : ""} ${r.st === "err" ? "disabled" : ""}></td>
         <td title="${esc(r.tip)}"><span class="tag ${r.st === "ok" ? "ok" : "off"}">${r.st === "ok" ? "신규" : r.st === "dup" ? "중복" : "오류"}</span> <span class="muted">${esc(r.msg)}</span></td>
         <td>${esc(r.finalDate)}</td><td>${esc(r.name)}</td><td>${esc(r.phone)}</td><td>${esc(r.dbSource)}</td><td>${esc(r.status)}</td><td>${esc(r.contractType)}</td><td>${esc(r.grade)}</td>
         <td class="n">${won(r.amount)}</td><td>${r.callCount ?? ""}</td><td>${r.callTime ?? ""}</td></tr>`).join("")}
@@ -1410,6 +1507,7 @@ function openImport() {
     const r = parseSheet(wb, $("#xsheet").value, refYear);
     if (r.error) { $("#xerr").textContent = r.error; return; }
     if (!r.rows.length) { $("#xerr").textContent = "가져올 회원 행이 없습니다."; return; }
+    if (r.insp && new Set(r.rows.map(x => nk(x.owner)).filter(Boolean)).size > 1) { $("#xerr").textContent = "담당자가 여러 명인 검수시트입니다. 관리자의 '통합 시트 가져오기'로 가져오세요."; return; }
     parsed = r.rows; refreshPreview();
   }
   $("#xf").onchange = async e => {
@@ -1417,7 +1515,7 @@ function openImport() {
     try {
       await loadXlsxLib();
       if (isAdmin()) { $("#xowner").value = guessOwner(f.name); updateHint(); }
-      wb = XLSX.read(await f.arrayBuffer(), { type: "array", cellDates: true });
+      wb = XLSX.read(await f.arrayBuffer(), { type: "array", cellDates: true, cellStyles: true });
       $("#xsheet").innerHTML = wb.SheetNames.map(n => `<option>${esc(n)}</option>`).join("");
       const best = wb.SheetNames.find(n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: "" }).slice(0, 15).some(r => r.some(c => normH(c) === "회원명")));
       if (best) $("#xsheet").value = best;
@@ -1440,7 +1538,7 @@ function openImport() {
         const data = {
           ownerUid: uid, ownerTier: tierOfUid(uid), date: r.finalDate, ym: r.finalDate.slice(0, 7), name: r.name, phone: r.phone, phoneKey: digits(r.phone),
           dbSource: r.dbSource, status: r.status, contractType: r.contractType, grades: r.grades, grade: r.grade,
-          amount: r.amount, refund: !!r.refund, refundAmount: r.refundAmount || 0, refundDate: r.refundDate || "", refundGrade: r.refundGrade || "", refundReason: r.refundReason || "", ...issueFields(r.issue), period: r.period, startDate: r.startDate, endDate: r.endDate, endFinal: r.endFinal, voucher: r.voucher, upsellNote: r.upsellNote, note: r.note,
+          amount: r.amount, refund: !!r.refund, refundAmount: r.refundAmount || 0, refundDate: r.refundDate || "", refundGrade: r.refundGrade || "", refundReason: r.refundReason || "", ...issueFields(r.issue), ...extraOf(r), period: r.period, startDate: r.startDate, endDate: r.endDate, endFinal: r.endFinal, voucher: r.voucher, upsellNote: r.upsellNote, note: r.note,
           createdAt: serverTimestamp(), updatedAt: serverTimestamp()
         };
         ops.push(b => b.set(doc(collection(db, "contracts")), data));
