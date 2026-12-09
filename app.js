@@ -1203,9 +1203,7 @@ function openBulkImport() {
       const ko = `${k}|${nk(r.owner)}`;          // 같은 건이라도 담당자가 다르면 별건(공동 실적 등)으로 본다
       if (have.has(k) || seen.has(ko)) { dup++; return; }
       seen.add(ko); r.owner = r.owner || "담당자미상";
-      const ip = [];
-      if (r.dbSource && !allSources().includes(r.dbSource)) ip.push(`[DB출처] '${r.dbSource}'은(는) 등록되지 않은 DB 출처입니다.`);
-      if (ip.length) r.issue = [r.issue, ...ip].filter(Boolean).join(" | ");
+      // DB 출처가 설정 목록에 없어도 오류로 보지 않는다 (수정 창에서 '(미등록)'으로 표시됨)
       todo.push(r);
       by.set(r.owner, (by.get(r.owner) || 0) + 1);
     });
