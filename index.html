@@ -56,13 +56,16 @@ tfoot td{font-weight:700;background:#f8f9fc}
 .tag.warn{background:#fff4e5;color:var(--warn)}
 tr.k-yd{background:#dff0ff}
 tr.k-jg{background:#e8eaee}
+tr.k-mb{background:#efe7fb}
 tbody tr.click.k-yd:hover{background:#cbe5fb}
 tbody tr.click.k-jg:hover{background:#d9dce2}
+tbody tr.click.k-mb:hover{background:#e2d5f7}
 tr.refund{background:#fdecec}
 tr.refund:hover,tbody tr.refund.click:hover{background:#fadada}
 .tag.yd{background:#cfe6fb;color:#0b5394}
 .tag.jg{background:#d9dce2;color:#444b57}
-.legend{max-width:1200px;margin:8px auto 0;padding:0 16px;display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;font-size:12.5px;color:var(--sub)}
+.tag.mb{background:#e2d5f7;color:#5b3a99}
+.legend{max-width:1200px;margin:8px auto 0;padding:0 16px;display:flex;flex-wrap:nowrap;gap:4px 14px;align-items:center;font-size:12px;color:var(--sub);white-space:nowrap;overflow-x:auto}
 .legend b{color:var(--text)}
 .legend .sw{display:inline-block;width:20px;height:12px;border:1px solid #c5ccd8;border-radius:3px;vertical-align:-2px;margin-right:5px}
 tr.today td{background:#fffbe6}
@@ -131,8 +134,9 @@ label.inl input{width:auto}
     <span><i class="sw" style="background:#fdecec"></i>연한 빨강 = 환불 건</span>
     <span><i class="sw" style="background:#dff0ff"></i>연한 파랑 = 용돈</span>
     <span><i class="sw" style="background:#e8eaee"></i>연한 회색 = 잔금</span>
-    <span><i class="sw" style="background:#fffbe6"></i>연한 노랑 = 오늘 날짜 (일별 콜량 입력)</span>
-    <span><i class="sw" style="background:#fff7e6;border-color:#f5c26b"></i>연한 주황 = 확인이 필요한 건 (목록의 ⚠ 표시, 수정 창 상단 안내)</span>
+    <span><i class="sw" style="background:#efe7fb"></i>연한 보라 = 계약 미보고</span>
+    <span><i class="sw" style="background:#fffbe6"></i>연한 노랑 = 오늘 날짜</span>
+    <span><i class="sw" style="background:#fff7e6;border-color:#f5c26b"></i>연한 주황 = 확인이 필요한 건</span>
   </div>
   <nav id="tabs"></nav>
   <main id="view"></main>

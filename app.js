@@ -118,7 +118,7 @@ const EXTRA = [
 const moneyVal = v => { const t = String(v ?? "").replace(/,/g, "").trim(); return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : t; };
 const extraShow = (t, v) => t === "money" && typeof v === "number" ? won(v) : String(v ?? "");
 const extraOf = r => ({ ...Object.fromEntries(EXTRA.map(([k]) => [k, r[k] ?? ""])), kind: r.kind || "" });   // kind: 용돈 | 잔금 | ""
-const kindClass = k => k === "용돈" ? "k-yd" : k === "잔금" ? "k-jg" : "";
+const kindClass = k => k === "용돈" ? "k-yd" : k === "잔금" ? "k-jg" : k === "계약 미보고" ? "k-mb" : "";
 const joinNote = (a, b) => a ? `${a} / ${b}` : b;
 // 상태가 실시간이고 DB 출처가 퍼미션이면 비고에 'DB출처 : 퍼미션(이름)'을 넣는다. (비고에 이미 DB출처 문구가 있으면 그대로 둔다)
 // DB 출처가 퍼미션 / 기타이면 비고에 출처를 풀어서 적는다.
@@ -338,7 +338,7 @@ function renderList() {
         <tbody>${rows.map((c, i) => `<tr class="click ${kindClass(c.kind)} ${isRefund(c) ? "refund" : ""}" data-id="${c.id}">
           ${adm ? `<td class="sel"><input type="checkbox" data-sel="${c.id}" data-idx="${i}" style="width:auto" ${selected.has(c.id) ? "checked" : ""}></td><td class="c">${c.issueOpen === true ? `<span class="warnico" title="${esc(c.issue)}">⚠</span>` : ""}</td>` : ""}
           <td>${esc(c.date)}</td>${showOwner ? `<td>${esc(nameOf(c.ownerUid))}</td>` : ""}${adm ? `<td>${c.transferLoginId ? `<span class="tag warn">→ ${esc(c.transferName)} (${esc(c.transferLoginId)})</span>` : ""}</td>` : ""}
-          <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(canonSrc(c.dbSource))}</td><td>${esc(c.status)}</td><td>${esc(c.contractType)}${c.kind ? ` <span class="tag ${c.kind === "용돈" ? "yd" : "jg"}">${esc(c.kind)}</span>` : ""}</td><td>${esc(c.grade)}</td>
+          <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(canonSrc(c.dbSource))}</td><td>${esc(c.status)}</td><td>${esc(c.contractType)}${c.kind ? ` <span class="tag ${c.kind === "용돈" ? "yd" : c.kind === "잔금" ? "jg" : "mb"}">${esc(c.kind)}</span>` : ""}</td><td>${esc(c.grade)}</td>
           <td class="n">${won(amt(c))}</td><td>${isRefund(c) ? `<span class="tag off">환불</span>${c.refund ? ` <span class="muted">${won(refAmt(c))}${c.refundDate ? " · " + esc(c.refundDate) : ""}</span>` : ""}` : ""}</td><td>${esc(c.period)}</td>
           ${(() => { const t = [c.upsellNote, c.note].filter(Boolean).join(" / "); return `<td title="${esc(t)}">${esc(t.slice(0, 40))}${t.length > 40 ? "…" : ""}</td>`; })()}</tr>`).join("") || `<tr><td colspan="16" class="muted" style="padding:24px;text-align:center">데이터가 없습니다.</td></tr>`}</tbody>
       </table></div>
@@ -469,8 +469,8 @@ function openForm(c) {
       ${isAdmin() ? `<div class="full"><label>담당자</label><select name="owner">${ownerOptions(c ? c.ownerUid : (filterUid || me.uid))}</select></div>` : ""}
       <div class="full"><label>계약 분류 * (선택한 분류의 입력란만 나타납니다)</label><select name="contractType">${opt(OPTIONS.contractType, e.contractType)}</select></div>
       <div class="full"><label>구분 (계약이 아닌 입금이면 체크)</label>
-        <div class="chk"><label><input type="checkbox" name="kindYd" ${e.kind === "용돈" ? "checked" : ""}>용돈</label><label><input type="checkbox" name="kindJg" ${e.kind === "잔금" ? "checked" : ""}>잔금</label></div>
-        <div class="muted" ${needKind ? 'style="color:var(--warn)"' : ""}>${needKind ? "⚠ 비고에 '용돈'이 적혀 있거나 등급이 비어 있습니다. 용돈 또는 잔금이면 체크하세요." : "용돈은 연한 파랑, 잔금은 연한 회색 배경으로 목록에 표시됩니다."}</div></div>
+        <div class="chk"><label><input type="checkbox" name="kindYd" ${e.kind === "용돈" ? "checked" : ""}>용돈</label><label><input type="checkbox" name="kindJg" ${e.kind === "잔금" ? "checked" : ""}>잔금</label><label><input type="checkbox" name="kindMb" ${e.kind === "계약 미보고" ? "checked" : ""}>계약 미보고</label></div>
+        <div class="muted" ${needKind ? 'style="color:var(--warn)"' : ""}>${needKind ? "⚠ 비고에 '용돈'이 적혀 있거나 등급이 비어 있습니다. 용돈 / 잔금 / 계약 미보고 중 해당하면 체크하세요." : "용돈은 연한 파랑, 잔금은 연한 회색, 계약 미보고는 연한 보라 배경으로 목록에 표시됩니다."}</div></div>
     </div>
     <div class="sech" style="margin-top:14px">[회원 정보]</div>
     <div class="grid">
@@ -560,8 +560,8 @@ function openForm(c) {
     $("#srcBox").style.display = (f.dbSource.value === "기타" || f.x_srcDetail.value) ? "" : "none";
   };
   f.dbSource.onchange = syncPerm; syncPerm();
-  f.kindYd.onchange = () => { if (f.kindYd.checked) f.kindJg.checked = false; };      // 용돈 / 잔금은 둘 중 하나만
-  f.kindJg.onchange = () => { if (f.kindJg.checked) f.kindYd.checked = false; };
+  const kinds = [f.kindYd, f.kindJg, f.kindMb];      // 용돈 / 잔금 / 계약 미보고는 하나만
+  kinds.forEach(b => { b.onchange = () => { if (b.checked) kinds.forEach(o => { if (o !== b) o.checked = false; }); }; });
   $("#ccancel").onclick = closeModal;
   if (c) $("#cdel").onclick = async () => {
     if (!confirm(`'${c.name}' 회원을 삭제할까요? 되돌릴 수 없습니다.`)) return;
@@ -596,7 +596,7 @@ function openForm(c) {
       voucher: vqty ? `${vqty}${vunit}` : (c && !c.voucherQty ? c.voucher || "" : ""),
       upsellNote: c ? c.upsellNote || "" : "", note: applyDbNote(v.get(P + "note"), { status: v.get("status"), src: v.get("dbSource"), perm: v.get("x_permName"), detail: v.get("x_srcDetail") },
         c ? { status: c.status, src: canonSrc(c.dbSource), perm: c.permName, detail: c.srcDetail } : null),
-      kind: f.kindYd.checked ? "용돈" : f.kindJg.checked ? "잔금" : "",
+      kind: f.kindYd.checked ? "용돈" : f.kindJg.checked ? "잔금" : f.kindMb.checked ? "계약 미보고" : "",
       ownerTier: tierOfUid(isAdmin() ? v.get("owner") : (c ? c.ownerUid : me.uid)),
       refund, refundGrade: refund ? v.get("refundGrade") : "", refundAmount: refund ? rAmt : 0,
       refundDate: refund ? v.get("refundDate") : "", refundReason: refund ? v.get("refundReason").trim() : "",
@@ -1403,7 +1403,7 @@ function parseSheet(wb, sheetName, refYear) {
     }
     const note = applyDbNote(noteRaw, { status, src: dbSource, perm: ex.permName, detail: ex.srcDetail }, null);
     // 구분(용돈/잔금)과 계약 분류
-    const kind = insp ? fillKind(r) : (["용돈", "잔금"].includes(t("kind")) ? t("kind") : "");
+    const kind = insp ? fillKind(r) : (["용돈", "잔금", "계약 미보고"].includes(t("kind")) ? t("kind") : "");
     let ctype = t("contractType") || "신규", typeRaw = "";
     const ip = [];
     if (insp) {
@@ -1412,7 +1412,7 @@ function parseSheet(wb, sheetName, refYear) {
       else if (typeRaw === "신규") ctype = "신규";
       else { ctype = "신규"; if (!kind) ip.push(`[분류] 분류가 '${typeRaw || "(빈칸)"}'이라 신규로 넣었습니다. 계약이 아닌 건인지 확인하세요.`); }
       if (typeRaw === ctype) typeRaw = "";
-      if (!kind && (/용돈/.test(noteRaw) || !grades.length)) ip.push("[구분] 비고에 '용돈'이 있거나 등급이 비어 있습니다. 용돈 / 잔금 여부를 체크박스로 구분해 주세요.");
+      if (!kind && (/용돈/.test(noteRaw) || !grades.length)) ip.push("[구분] 비고에 '용돈'이 있거나 등급이 비어 있습니다. 용돈 / 잔금 / 계약 미보고 여부를 체크박스로 구분해 주세요.");
     }
     ex.srcSheet = insp ? sheetName : ""; ex.typeRaw = typeRaw;
     const base = {
