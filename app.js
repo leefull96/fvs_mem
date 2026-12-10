@@ -463,14 +463,14 @@ function openForm(c) {
   $("#modalRoot").innerHTML = `<div class="modal"><form class="box" id="cf">
     <h2>${c ? "회원 정보 수정" : "회원 추가"}</h2>
     <div class="fscroll">
-    ${c && c.issueOpen === true && isAdmin() ? `<div class="issuebox"><b>⚠ 확인 필요</b><div class="issuelist">${issueParts(c.issue).map(x => `<div>${esc(x)}</div>`).join("")}</div>
+    ${c && c.issueOpen === true && isAdmin() ? `<div class="issuebox"><b>⚠ 확인 필요</b><div class="issuelist">${issueParts(c.issue).map(x => `<div${x.startsWith("[구분]") ? ' class="issueline-kind"' : ""}>${esc(x)}</div>`).join("")}</div>
       <label class="inl"><input type="checkbox" name="issueDone"> 확인했습니다 (오류 표시 해제)</label></div>` : ""}
     <div class="grid">
       ${isAdmin() ? `<div class="full"><label>담당자</label><select name="owner">${ownerOptions(c ? c.ownerUid : (filterUid || me.uid))}</select></div>` : ""}
       <div class="full"><label>계약 분류 * (선택한 분류의 입력란만 나타납니다)</label><select name="contractType">${opt(OPTIONS.contractType, e.contractType)}</select></div>
       <div class="full"><label>구분 (계약이 아닌 입금이면 체크)</label>
         <div class="chk"><label><input type="checkbox" name="kindYd" ${e.kind === "용돈" ? "checked" : ""}>용돈</label><label><input type="checkbox" name="kindJg" ${e.kind === "잔금" ? "checked" : ""}>잔금</label><label><input type="checkbox" name="kindMb" ${e.kind === "계약 미보고" ? "checked" : ""}>계약 미보고</label></div>
-        <div class="muted" ${needKind ? 'style="color:var(--warn)"' : ""}>${needKind ? "⚠ 비고에 '용돈'이 적혀 있거나 등급이 비어 있습니다. 용돈 / 잔금 / 계약 미보고 중 해당하면 체크하세요." : "용돈은 연한 파랑, 잔금은 연한 회색, 계약 미보고는 연한 보라 배경으로 목록에 표시됩니다."}</div></div>
+        <div id="kindWarn" class="muted" ${needKind ? 'data-need="1" style="color:var(--warn)"' : ""}>${needKind ? "⚠ 비고에 '용돈'이 적혀 있거나 등급이 비어 있습니다. 용돈 / 잔금 / 계약 미보고를 체크 박스로 구분해 주세요." : "용돈은 연한 파랑, 잔금은 연한 회색, 계약 미보고는 연한 보라 배경으로 목록에 표시됩니다."}</div></div>
     </div>
     <div class="sech" style="margin-top:14px">[회원 정보]</div>
     <div class="grid">
@@ -561,7 +561,12 @@ function openForm(c) {
   };
   f.dbSource.onchange = syncPerm; syncPerm();
   const kinds = [f.kindYd, f.kindJg, f.kindMb];      // 용돈 / 잔금 / 계약 미보고는 하나만
-  const syncPhone = () => { f.phone.required = !f.kindMb.checked; const m = $("#phReq"); if (m) m.textContent = f.kindMb.checked ? "(계약 미보고는 공란 가능)" : "*"; };
+  const syncPhone = () => {
+    const any = kinds.some(k => k.checked);      // 용돈 / 잔금 / 계약 미보고 중 하나라도 체크하면 전화번호 없이 저장 가능
+    f.phone.required = !any; const m = $("#phReq"); if (m) m.textContent = any ? "(구분 체크 시 공란 가능)" : "*";
+    const w = $("#kindWarn"); if (w && w.dataset.need) w.style.display = any ? "none" : "";         // 구분을 체크하면 안내 숨김
+    const il = $("#cf .issueline-kind"); if (il) il.style.display = any ? "none" : "";
+  };
   kinds.forEach(b => { b.onchange = () => { if (b.checked) kinds.forEach(o => { if (o !== b) o.checked = false; }); syncPhone(); }; });
   syncPhone();
   $("#ccancel").onclick = closeModal;
@@ -605,6 +610,11 @@ function openForm(c) {
       updatedAt: serverTimestamp()
     };
     EXTRA.forEach(([k, , t]) => { const x = String(v.get("x_" + k) ?? "").trim(); data[k] = t === "money" ? moneyVal(x) : x; });
+    if (c && c.issue && data.kind) {                       // 구분을 체크했으면 [구분] 오류는 해소
+      const rest = issueParts(c.issue).filter(x => !x.startsWith("[구분]"));
+      data.issue = rest.join(" | ");
+      data.issueOpen = c.issueOpen === true && rest.some(x => !INFO_TAGS.some(tg => x.startsWith(tg)));
+    }
     if (f.issueDone?.checked) data.issueOpen = false;
     if (isAdmin() && c && data.ownerUid !== c.ownerUid) { data.transferName = deleteField(); data.transferLoginId = deleteField(); }
     try {
@@ -1320,7 +1330,9 @@ function loadXlsxLib() {
   });
 }
 const INFO_TAGS = ["[컨텐츠 상품]"];                       // 참고용 표시 — 오류로 열어 두지 않음
-const issueParts = s => String(s || "").split(" | ").map(x => x.trim()).filter(Boolean);
+const KIND_MSG = "[구분] 비고에 '용돈'이 있거나 등급이 비어 있습니다. 용돈 / 잔금 / 계약 미보고를 체크 박스로 구분해 주세요.";
+// 예전에 저장된 [구분] 안내도 새 문구로 보여 준다.
+const issueParts = s => String(s || "").split(" | ").map(x => x.trim()).filter(Boolean).map(x => x.startsWith("[구분]") ? KIND_MSG : x);
 const issueFields = s => { const parts = issueParts(s); return parts.length ? { issue: parts.join(" | "), issueOpen: parts.some(x => !INFO_TAGS.some(tg => x.startsWith(tg))) } : {}; };
 const normH = s => String(s ?? "").replace(/\s/g, "").toLowerCase();
 const HEADER_ALIASES = {
@@ -1414,7 +1426,7 @@ function parseSheet(wb, sheetName, refYear) {
       else if (typeRaw === "신규") ctype = "신규";
       else { ctype = "신규"; if (!kind) ip.push(`[분류] 분류가 '${typeRaw || "(빈칸)"}'이라 신규로 넣었습니다. 계약이 아닌 건인지 확인하세요.`); }
       if (typeRaw === ctype) typeRaw = "";
-      if (!kind && (/용돈/.test(noteRaw) || !grades.length)) ip.push("[구분] 비고에 '용돈'이 있거나 등급이 비어 있습니다. 용돈 / 잔금 / 계약 미보고 여부를 체크박스로 구분해 주세요.");
+      if (!kind && (/용돈/.test(noteRaw) || !grades.length)) ip.push("[구분] 비고에 '용돈'이 있거나 등급이 비어 있습니다. 용돈 / 잔금 / 계약 미보고를 체크 박스로 구분해 주세요.");
     }
     ex.srcSheet = insp ? sheetName : ""; ex.typeRaw = typeRaw;
     const base = {
