@@ -303,10 +303,10 @@ function bindMonthBar() {
 /* ---------- 회원 목록 ---------- */
 function renderList() {
   const kw = search.trim().toLowerCase();
-  const issueCount = contracts.filter(c => c.issueOpen === true && (!ym || c.ym === ym)).length;
+  const issueCount = contracts.filter(c => issueOpenNow(c) && (!ym || c.ym === ym)).length;
   const rows = contracts
     .filter(c => !ym || c.ym === ym)
-    .filter(c => !(onlyIssue && isAdmin()) || c.issueOpen === true)
+    .filter(c => !(onlyIssue && isAdmin()) || issueOpenNow(c))
     .filter(c => !kw || `${c.name} ${c.phone} ${c.dbSource} ${c.note} ${c.upsellNote}`.toLowerCase().includes(kw))
     .sort((a, b) => (b.date || "").localeCompare(a.date || "") || ((b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)));
   const ok = rows.filter(c => !isNeg(c));
@@ -336,7 +336,7 @@ function renderList() {
       <div class="tblwrap"><table>
         <thead><tr>${adm ? '<th><input type="checkbox" id="selAll" style="width:auto"></th><th title="확인이 필요한 건">⚠</th>' : ""}<th>입금 날짜</th>${showOwner ? "<th>담당자</th>" : ""}${adm ? "<th>담당자 이관 중</th>" : ""}<th>회원명</th><th>전화번호</th><th>DB 출처</th><th>상태</th><th>계약 분류</th><th>등급 분류</th><th class="n">계약 금액</th><th>환불</th><th>계약 기간</th><th>업셀 여부 / 비고</th></tr></thead>
         <tbody>${rows.map((c, i) => `<tr class="click ${kindClass(c.kind)} ${isRefund(c) ? "refund" : ""}" data-id="${c.id}">
-          ${adm ? `<td class="sel"><input type="checkbox" data-sel="${c.id}" data-idx="${i}" style="width:auto" ${selected.has(c.id) ? "checked" : ""}></td><td class="c">${c.issueOpen === true ? `<span class="warnico" title="${esc(c.issue)}">⚠</span>` : ""}</td>` : ""}
+          ${adm ? `<td class="sel"><input type="checkbox" data-sel="${c.id}" data-idx="${i}" style="width:auto" ${selected.has(c.id) ? "checked" : ""}></td><td class="c">${issueOpenNow(c) ? `<span class="warnico" title="${esc(issueParts(c.issue, c.kind).join(" | "))}">⚠</span>` : ""}</td>` : ""}
           <td>${esc(c.date)}</td>${showOwner ? `<td>${esc(nameOf(c.ownerUid))}</td>` : ""}${adm ? `<td>${c.transferLoginId ? `<span class="tag warn">→ ${esc(c.transferName)} (${esc(c.transferLoginId)})</span>` : ""}</td>` : ""}
           <td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td>${esc(canonSrc(c.dbSource))}</td><td>${esc(c.status)}</td><td>${esc(c.contractType)}${c.kind ? ` <span class="tag ${c.kind === "용돈" ? "yd" : c.kind === "잔금" ? "jg" : "mb"}">${esc(c.kind)}</span>` : ""}</td><td>${esc(c.grade)}</td>
           <td class="n">${won(amt(c))}</td><td>${isRefund(c) ? `<span class="tag off">환불</span>${c.refund ? ` <span class="muted">${won(refAmt(c))}${c.refundDate ? " · " + esc(c.refundDate) : ""}</span>` : ""}` : ""}</td><td>${esc(c.period)}</td>
@@ -463,7 +463,7 @@ function openForm(c) {
   $("#modalRoot").innerHTML = `<div class="modal"><form class="box" id="cf">
     <h2>${c ? "회원 정보 수정" : "회원 추가"}</h2>
     <div class="fscroll">
-    ${c && c.issueOpen === true && isAdmin() ? `<div class="issuebox"><b>⚠ 확인 필요</b><div class="issuelist">${issueParts(c.issue).map(x => `<div${x.startsWith("[구분]") ? ' class="issueline-kind"' : ""}>${esc(x)}</div>`).join("")}</div>
+    ${c && issueOpenNow(c) && isAdmin() ? `<div class="issuebox"><b>⚠ 확인 필요</b><div class="issuelist">${issueParts(c.issue, c.kind).map(x => `<div${x.startsWith("[구분]") ? ' class="issueline-kind"' : ""}>${esc(x)}</div>`).join("")}</div>
       <label class="inl"><input type="checkbox" name="issueDone"> 확인했습니다 (오류 표시 해제)</label></div>` : ""}
     <div class="grid">
       ${isAdmin() ? `<div class="full"><label>담당자</label><select name="owner">${ownerOptions(c ? c.ownerUid : (filterUid || me.uid))}</select></div>` : ""}
@@ -1144,12 +1144,13 @@ async function renderIssues() {
     list = s.docs.map(d => ({ id: d.id, ...d.data() }));
   } catch (er) { console.error(er); toast("불러오지 못했습니다: " + (er.code || er.message)); }
   if (tab !== "issues") return;
+  list = list.filter(issueOpenNow);          // 구분이 이미 체크된 건의 [구분] 오류는 제외
   issuesData = list;
   const counts = new Map();
-  list.forEach(c => new Set(issueParts(c.issue).map(issueTag)).forEach(k => counts.set(k, (counts.get(k) || 0) + 1)));
+  list.forEach(c => new Set(issueParts(c.issue, c.kind).map(issueTag)).forEach(k => counts.set(k, (counts.get(k) || 0) + 1)));
   const kw = issueSearch.trim().toLowerCase();
   const rows = list
-    .filter(c => !issueType || issueParts(c.issue).some(x => issueTag(x) === issueType))
+    .filter(c => !issueType || issueParts(c.issue, c.kind).some(x => issueTag(x) === issueType))
     .filter(c => !kw || `${c.name} ${c.phone} ${nameOf(c.ownerUid)}`.toLowerCase().includes(kw))
     .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
   [...issueSel].forEach(id => { if (!rows.some(c => c.id === id)) issueSel.delete(id); });
@@ -1162,7 +1163,7 @@ async function renderIssues() {
     <div class="tblwrap"><table><thead><tr><th><input type="checkbox" id="iAll" style="width:auto"></th><th>입금 날짜</th><th>담당자</th><th>회원명</th><th>전화번호</th><th class="n">금액</th><th>오류 내용</th></tr></thead>
       <tbody>${rows.map(c => `<tr class="click" data-id="${c.id}"><td class="sel"><input type="checkbox" data-isel="${c.id}" style="width:auto" ${issueSel.has(c.id) ? "checked" : ""}></td>
         <td>${esc(c.date)}</td><td>${esc(nameOf(c.ownerUid))}</td><td>${esc(c.name)}</td><td>${esc(c.phone)}</td><td class="n">${won(amt(c))}</td>
-        <td style="white-space:normal;min-width:360px">${issueParts(c.issue).map(x => `<div class="issueline"><span class="warnico">⚠</span> ${esc(x)}</div>`).join("")}</td></tr>`).join("") || `<tr><td colspan="7" class="muted" style="padding:24px;text-align:center">확인할 오류가 없습니다.</td></tr>`}</tbody></table></div></div>`;
+        <td style="white-space:normal;min-width:360px">${issueParts(c.issue, c.kind).map(x => `<div class="issueline"><span class="warnico">⚠</span> ${esc(x)}</div>`).join("")}</td></tr>`).join("") || `<tr><td colspan="7" class="muted" style="padding:24px;text-align:center">확인할 오류가 없습니다.</td></tr>`}</tbody></table></div></div>`;
   $("#iType").onchange = e => { issueType = e.target.value; renderIssues(); };
   $("#iSearch").oninput = e => { issueSearch = e.target.value; const pos = e.target.selectionStart; renderIssues().then(() => { const i = $("#iSearch"); i.focus(); i.setSelectionRange(pos, pos); }); };
   $("#iAll").onchange = e => { rows.forEach(c => e.target.checked ? issueSel.add(c.id) : issueSel.delete(c.id)); $("#view").querySelectorAll("input[data-isel]").forEach(cb => cb.checked = e.target.checked); };
@@ -1332,7 +1333,9 @@ function loadXlsxLib() {
 const INFO_TAGS = ["[컨텐츠 상품]"];                       // 참고용 표시 — 오류로 열어 두지 않음
 const KIND_MSG = "[구분] 비고에 '용돈'이 있거나 등급이 비어 있습니다. 용돈 / 잔금 / 계약 미보고를 체크 박스로 구분해 주세요.";
 // 예전에 저장된 [구분] 안내도 새 문구로 보여 준다.
-const issueParts = s => String(s || "").split(" | ").map(x => x.trim()).filter(Boolean).map(x => x.startsWith("[구분]") ? KIND_MSG : x);
+// kind(용돈 / 잔금 / 계약 미보고)가 이미 체크된 건은 [구분] 오류를 아예 빼고 본다.
+const issueParts = (s, kind) => String(s || "").split(" | ").map(x => x.trim()).filter(Boolean).filter(x => !(kind && x.startsWith("[구분]"))).map(x => x.startsWith("[구분]") ? KIND_MSG : x);
+const issueOpenNow = c => c.issueOpen === true && issueParts(c.issue, c.kind).some(x => !INFO_TAGS.some(tg => x.startsWith(tg)));
 const issueFields = s => { const parts = issueParts(s); return parts.length ? { issue: parts.join(" | "), issueOpen: parts.some(x => !INFO_TAGS.some(tg => x.startsWith(tg))) } : {}; };
 const normH = s => String(s ?? "").replace(/\s/g, "").toLowerCase();
 const HEADER_ALIASES = {
